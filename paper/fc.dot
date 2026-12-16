@@ -54,16 +54,16 @@ digraph flowchart {
             width = 4.3,
             height = 1.2];
             
-      all1 [label = "Survey-items identified from:\n —DCPOtools codebooks search (n = 406)\l —Survey archives searches (n = 15)\l —Web searches (n = 62)\l"];
-      all2 [label = "Survey-items assessed for\nrelevance (n = 483)"];
-      incl0 [label = "Survey-items assessed for\neligibility (n = 412)"];
-      incl [label = "Survey-items included in\nstudy (n = 408)"];
-      excl [label = "Survey-items excluded (total n = 71):\n —individual behavior, interest, efficacy (n = 49)\l —beliefs regarding cause (n = 22)\l"];
+      all1 [label = "Survey-items identified from:\n —DCPOtools codebooks search (n = 408)\l —Survey archives searches (n = 15)\l —Web searches (n = 62)\l"];
+      all2 [label = "Survey-items assessed for\nrelevance (n = 485)"];
+      incl0 [label = "Survey-items assessed for\neligibility (n = 411)"];
+      incl [label = "Survey-items included in\nstudy (n = 407)"];
+      excl [label = "Survey-items excluded (total n = 74):\n —individual behavior, interest, efficacy (n = 52)\l —beliefs regarding cause (n = 22)\l"];
       small [label = "Survey-items excluded for\nincluding fewer than\nten countries (n = 4)"];
-      concern [label = "Survey-items on concern\nincluded in analysis\n(n = 265)", width = 2.8];
+      concern [label = "Survey-items on concern\nincluded in analysis\n(n = 266)", width = 2.8];
       cost [label = "Survey-items on costs and/or\nbenefits included in analysis\n(n = 63)", width = 2.8];
       policy [label = "Survey-items on support for
-policies included in analysis\n(n = 80)", width = 2.8];
+policies included in analysis\n(n = 76)", width = 2.8];
       
       # edge definitions with the node IDs
       all1 -> all2;

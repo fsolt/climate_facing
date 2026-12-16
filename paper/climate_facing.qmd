@@ -449,7 +449,10 @@ survey_setup <- function(vars,
                 survey = v$survey,
                 item = v$item,
                 value = target - 1,
+                value_std = scale(value),
                 female,
+                female_std = scale(female),
+                male_std = scale(1 - female),
                 weight = wt_dcpo)
     all_sets[[i]] <- vars1
     rm(vars1)
@@ -686,6 +689,8 @@ all_data2 <- read_csv(here("data",
                              TRUE ~ survey),
          survey2 = replace_values(survey2, "amb_2022" ~ "amb_2023"),
          log_gdppc = log(gdppc)) %>%
+  group_by(survey, item) |> 
+  mutate(log_gdppc_std = scale(log_gdppc)) |> 
   group_by(country, year, survey, item) %>% 
   mutate(values = length(names(table(value)))) %>% 
   ungroup() %>% 
@@ -762,8 +767,9 @@ cca_by_survey20 <- all_data2 %>%
          year = round(mean(year)),
          male = 1 - female) %>% 
   filter(n_country >= 10) %>% 
-  nest(data_df = c(country, value, female, male,
-                   gdppc, log_gdppc, weight)) %>%
+  nest(data_df = c(country, value, value_std, 
+                   female, female_std, male, male_std,
+                   gdppc, log_gdppc, log_gdppc_std, weight)) %>%
   mutate(fit_a = map(data_df, ~ lme4::glmer(value ~ female +
                                               log_gdppc +
                                               (1 + female|country), 
@@ -836,7 +842,9 @@ cca_by_survey_ord0 <- all_data2 %>%
          year = round(mean(year)),
          value = value + 1) %>% # values must be positive
   filter(n_country >= 10) %>% 
-  nest(data_df = c(country, value, female, gdppc, log_gdppc, weight)) %>% 
+  nest(data_df = c(country, value, value_std,
+                   female, female_std, male_std,
+                   gdppc, log_gdppc, log_gdppc_std, weight)) %>% 
   ungroup() %>% 
   mutate(fold = ceiling(row_number()/5))
 
@@ -942,20 +950,21 @@ cca_by_survey_cont0 <- all_data2 %>%
   select(-values) %>% 
   group_by(survey2, item) %>% 
   mutate(n_country = n_distinct(country),
-         year = round(mean(year)),
-         male = 1 - female) %>% 
-  nest(data_df = c(country, value, female, male,
-                   gdppc, log_gdppc, weight)) %>%
-  mutate(fit_a = map(data_df, ~ lme4::lmer(value ~ female + log_gdppc +
-                                             (1 + female|country), 
+         year = round(mean(year))) %>% 
+  nest(data_df = c(country, value, value_std,
+                   female, female_std, male_std,
+                   gdppc, log_gdppc, log_gdppc_std,
+                   weight)) %>%
+  mutate(fit_a = map(data_df, ~ lme4::lmer(value_std ~ female_std + log_gdppc_std +
+                                             (1 + female_std|country), 
                                            data = .x, 
                                            weights = weight)),
-         fit_m = map(data_df, ~ lme4::lmer(value ~ female*log_gdppc +
-                                             (1 + female|country), 
+         fit_m = map(data_df, ~ lme4::lmer(value_std ~ female_std*log_gdppc_std +
+                                             (1 + female_std|country), 
                                            data = .x, 
                                            weights = weight)),
-         fit_f = map(data_df, ~ lme4::lmer(value ~ male*log_gdppc +
-                                             (1 + male|country), 
+         fit_f = map(data_df, ~ lme4::lmer(value_std ~ male_std*log_gdppc_std +
+                                             (1 + male_std|country), 
                                            data = .x, 
                                            weights = weight)),
          tidied_a = map(fit_a, tidy),
@@ -1009,15 +1018,15 @@ cca_by_survey <- cca_by_survey2 |>
   bind_rows(cca_by_survey_ord) |> 
   bind_rows(cca_by_survey_cont) |>  
   ungroup() |> 
-  mutate(n_cats = as.numeric(str_extract(item, "\\d+[abc]?$") |> 
+  mutate(term = str_remove_all(term, "_std"),
+         n_cats = as.numeric(str_extract(item, "\\d+[abc]?$") |> 
                                str_extract("\\d+")),
          z_r1 = cos(pi/(1 + sqrt(exp(estimate)))), 
-         z_r2 = estimate * 
-           (sqrt(sum(data_df$weight * 
-                          (data_df[["gdppc_log"]] -
-                             weighted.mean(data_df[["gdppc_log"]]))^2)) /
-              sqrt(sum(data_df$weight * 
-                              (data_df$target - weighted.mean(data_df$target))^2))),
+         z_r2 = if_else(estimate < 0,
+                        .5 * log((1 + (.98*estimate + .05))/
+                        (1 - (.98*estimate + .05))),
+                        .5 * log((1 + (.98*estimate))/
+                        (1 - (.98*estimate)))),
          z_r = if_else(n_cats < 5, z_r1, z_r2),
          n_ind = map(data_df, nrow) |> unlist(),
          se_zr = if_else(term == "female", 
@@ -1052,8 +1061,9 @@ cca_by_survey <- rio::import(here::here("data",
                                          "cca_by_survey.rds"),
                               trust = TRUE)
 
-n_items <- all_data2 |>
-  select(survey2, item, item_category, n_country) |>
+n_items <- cca_by_survey |>
+  filter(n_country >= 10) |> 
+  select(survey2, item, item_category) |>
   distinct()
 ```
 
@@ -1077,7 +1087,7 @@ And the estimates of $\gamma_{11}$ are in fact positive in models of one item on
 
 The three surveys analysed in @Bush2023, however, represent only a tiny fraction of the available surveys that asked respondents questions on how concerned they are about climate change.
 Given the importance of the topic, it should come as no surprise that questions on climate concern have been included in many cross-national surveys, including not only four waves of the AmericasBarometer and seven Pew Global Attitudes Surveys, but also such well-known surveys as the Arab Barometer, the Eurobarometer, and the World Values Survey.
-In fact, `r n_items |> filter(item_category == "concern" & n_country >= 10) |> pull(survey2) |> n_distinct()` different surveys of at least ten countries asked `r n_items |> filter(item_category == "concern" & n_country >= 10) |> pull(item) |> n_distinct()` different items on concern for climate change, a total of `r n_items |> filter(item_category == "concern" & n_country >= 10) |> nrow()` survey-items altogether (details on these survey-items and the procedure employed to identify them are available in the online supplementary materials, @sec-collection).
+In fact, `r n_items |> filter(item_category == "concern") |> pull(survey2) |> n_distinct()` different surveys of at least ten countries asked `r n_items |> filter(item_category == "concern") |> pull(item) |> n_distinct()` different items on concern for climate change, a total of `r n_items |> filter(item_category == "concern") |> nrow()` survey-items altogether (details on these survey-items and the procedure employed to identify them are available in the online supplementary materials, @sec-collection).
 
 The large number and wide variety of these survey items makes their collective analysis difficult.
 This is a common issue.
@@ -1105,7 +1115,7 @@ As the novel analyses to be collectively assessed in the present work number int
 Such large-scale SPMs can be seen as belonging to a family of approaches to aggregating many analyses that also includes Bayesian model averaging (BMA) [e.g., @Montgomery2010] and multiverse analysis [e.g., @Saraceno2021], but whereas the full space over which BMA consolidates results is defined by the inclusion or exclusion of each of many possible control variables and that of multiverse analysis a wide range of alternative measures and modeling choices, large SPMs synthesize results over different items in many surveys. 
 
 The SPM employed to assess the evidence for the first claim of @Bush2023 proceeds as follows.
-First, mirroring exactly the main analyses of @Bush2023, @eq-main is estimated for each of the `r n_items |> filter(item_category == "concern" & n_country >= 10) |> nrow()` cross-national survey-items of climate concern, with logistic regression employed for responses to dichotomous survey items, ordinal logistic regression for survey items with three or four ordered response categories, and linear regression for items with five or more ordered response categories.
+First, mirroring exactly the main analyses of @Bush2023, @eq-main is estimated for each of the `r n_items |> filter(item_category == "concern") |> nrow()` cross-national survey-items of climate concern, with logistic regression employed for responses to dichotomous survey items, ordinal logistic regression for survey items with three or four ordered response categories, and linear regression for items with five or more ordered response categories.
 In the language of meta-analysis, each of these analyses is a study.
 Next, following standard meta-analytic practice [see, e.g., @Schmid2020a, 35; @Godefroidt2023, 25], the estimate of the coefficient for the change in the difference across genders with economic development (that is, $\gamma_{11}$) from each study is converted to a correlation to impose a common scale, and because the sampling distribution of correlations is skewed, the Fisher's _z_ transformation is applied to each correlation to yield a normal distribution of effect sizes.
 Finally, these effect sizes are themselves modeled in a Bayesian multilevel model that includes varying intercepts for each survey (as the results for different items in the same survey are not independent) and each distinct survey item (as the results for the same item asked in different surveys are not independent); the use of a Bayesian approach allows the uncertainty in the correlations due to sampling error to be seamlessly incorporated into the model.
@@ -1128,7 +1138,7 @@ meta_surveys_fxg <- cca_by_survey |>
 
 meta_surveys1_fxg <- meta_surveys_fxg %>% 
   mutate(meta_draws = map(meta, ~ spread_draws(.x, Intercept))) %>% 
-  unnest(meta_draws) %>% 
+  unnest(meta_draws) |> 
   select(-results_df, -meta)
 
 rio::export(meta_surveys1_fxg, here("data",
@@ -1208,7 +1218,7 @@ meta_coef_surveys_fxg <- meta_surveys1_fxg %>%
              linetype = 2) +
   geom_text(aes(label = perc_pos), 
             y = .58,
-            x = .07,
+            x = .06,
             color = "grey45",
             data = ann_text2_fxg) +
   theme_bw() +
@@ -1229,7 +1239,7 @@ meta_coef_surveys_fxg <- meta_surveys1_fxg %>%
 (dist_surveys_fxg | meta_coef_surveys_fxg) +
   plot_annotation(title = paste("Variation in the Gender Gap in Climate Concern by\nEconomic Development in",
                                 n_items |>
-                                  filter(item_category == "concern" & n_country >= 10) |>
+                                  filter(item_category == "concern") |>
                                   nrow(),
                                 "Cross-National Studies"),
                   subtitle = "Coefficients for the Interaction of Gender and Logged GDP/Capita",
@@ -1261,26 +1271,12 @@ This claim and these findings are both surprising.
 One of the most influential theories in comparative public opinion over the past half century, Inglehart's postmaterialism thesis, holds that as countries grow richer, the values of their citizens will shift beyond worries for order and immediate material security to broader concerns for individual autonomy and quality of life [see, e.g., @Inglehart1977; @Inglehart2005; @Inglehart2018], notably including the protection of the environment [see, e.g., @Inglehart1995; @Welzel2013].
 That is, the postmaterialism thesis would lead us to expect the opposite of the claim put forward in @Bush2023, that climate concern should be expected to be higher in richer countries than poorer ones.
 
-```{r n_s}
-cca_by_survey <- rio::import(here("data",
-                                  "cca_by_survey.rds"),
-                             trust = TRUE)
-
-n_s_c10 <- cca_by_survey |> 
-  filter(str_detect(item_category, "concern") &
-           term == "log_gdppc" &
-           model == "Women") |>  
-  group_by(survey2) %>% 
-  mutate(n_item = n()) |> 
-  ungroup() 
-```
-
 Which theory is supported by the available evidence?
 The interaction term in @eq-main means the estimated conditional effect of economic development on climate concern depends on the gender of the respondent as follows:
 $$
 \frac{\partial Concern_{ij}}{\partial Log(GDP/capita)_j} = \gamma_{01} + \gamma_{11}Women_{ij}
 $$ {#eq-interaction}
-Estimates of this conditional effect are calculated for women and for men from each of the `r n_items |> filter(item_category == "concern" & n_country >= 10) |> nrow()` studies described above and similarly converted to correlations with the Fisher's _z_ transformation applied.
+Estimates of this conditional effect are calculated for women and for men from each of the `r n_items |> filter(item_category == "concern") |> nrow()` studies described above and similarly converted to correlations with the Fisher's _z_ transformation applied.
 And again, these correlations are themselves modeled in a Bayesian multilevel model with varying intercepts for each survey and for each survey item that also incorporates the uncertainty in the correlations due to sampling error.
 
 ```{r meta-surveys, eval=FALSE}
@@ -1306,6 +1302,7 @@ meta_surveys1 <- meta_surveys %>%
   mutate(meta_draws = map(meta, ~ spread_draws(.x, Intercept))) %>% 
   unnest(meta_draws) %>% 
   select(-results_df, -meta)
+
 
 rio::export(meta_surveys1, here("data",
                                 "meta_surveys1.rds"))
@@ -1335,7 +1332,7 @@ ann_text <- tval_gdppc %>%
   mutate(perc = paste0(round(100 * sig_count/sum(sig_count)), "%")) %>% 
   select(-sig_count) %>% 
   filter(!sig == 0) %>% 
-  mutate(statistic = if_else(sig == -1, -4.5, 7),
+  mutate(statistic = if_else(sig == -1, -5, 7),
          y = if_else(sig == -1, 6.5, 13))
 
 dist_surveys <- tval_gdppc %>% 
@@ -1389,7 +1386,7 @@ meta_coef_surveys <- meta_surveys1 %>%
              strip.position = "left") +
   geom_text(aes(label = perc_pos), 
             y = .58,
-            x = .13,
+            x = .11,
             color = "grey45",
             data = ann_text2) +
   theme_bw() +
@@ -1409,8 +1406,10 @@ meta_coef_surveys <- meta_surveys1 %>%
 
 dist_surveys + meta_coef_surveys +
   plot_annotation(title = paste0("Economic Development and Climate Concern by Gender in\n",
-  nrow(n_s_c10),
-  " Cross-National Studies"),
+                                 n_items |>
+                                  filter(item_category == "concern") |>
+                                  nrow(),
+                                 " Cross-National Studies"),
                   subtitle = "Coefficients for Logged GDP/Capita",
                   caption = "Notes: Estimates of Equation 1. Coefficients for 'All Respondents' estimated by excluding the interaction term.",
                   theme = theme(plot.caption =
@@ -1419,7 +1418,7 @@ dist_surveys + meta_coef_surveys +
 
 @fig-cca_gdppc shows the findings.
 The panels on the left side display the distribution of _t_\nobreakdashes-values of the coefficients for logged GDP/capita in these analyses, with the top and middle panels showing estimated conditional effects for men and for women calculated using @eq-interaction and the bottom panel the estimated effect on all respondents when the interaction term is omitted from the model.
-Only about one in ten of these cross-national analyses evince a statistically significant negative relationship between economic development and concern for climate change similar to those presented in @Bush2023.
+Only about one in nine of these cross-national analyses evince a statistically significant negative relationship between economic development and concern for climate change similar to those presented in @Bush2023.
 On the contrary, most estimated effects are positive, and a large share are both positive and statistically significant at the 95% level.
 
 As in the previous section, meta-analysis provides the means of reaching conclusions based on all of the available evidence.
@@ -1435,7 +1434,7 @@ It is their aversion to these losses, that article asserts, that leads them to e
 The evidence that work presents is based on text analyses of open-ended questions in an original ten-country survey and of focus groups conducted in the United States and Peru; it puts forward no evidence based on more typical survey items.
 Putting aside for the moment that the meta-analyses above show that people in richer countries do _not_ express less concern for climate change, we turn then to an examination of the available evidence on how the perceived benefits and costs of decarbonization vary with economic development and gender.
 
-For the present work, `r n_items |> filter(item_category == "cost-benefit" & n_country >= 10) |> pull(survey2) |> n_distinct()` cross-national surveys were identified that include one or more items that tap perceptions of the costs, benefits, or both of climate change mitigation that were asked in ten or more countries (details are presented in the supplementary materials, @sec-collection).
+For the present work, `r n_items |> filter(item_category == "cost-benefit") |> pull(survey2) |> n_distinct()` cross-national surveys were identified that include one or more items that tap perceptions of the costs, benefits, or both of climate change mitigation that were asked in ten or more countries (details are presented in the supplementary materials, @sec-collection).
 For example, the 2022 Risks That Matter survey [@OECD2023] asked how much concern respondents felt regarding "rising energy/fuel costs" due to "building up green infrastructure, emissions limits and carbon taxes," while Eurobarometer 95.1 asked respondents their agreement with the statement, "The costs of the damages due to climate change are much higher than the costs of the investments needed for a green transition" [@EC2023].
 
 ```{r meta-surveys-cb, eval=FALSE}
@@ -1519,7 +1518,7 @@ ann_text_cb <- tval_gdppc_cb %>%
   select(-sig_count) %>% 
   filter(!sig == 0) %>% 
   mutate(statistic = if_else(sig == -1, -2.5, 4),
-         y = if_else(sig == -1, 5, 7))
+         y = if_else(sig == -1, 4, 5))
 
 dist_surveys_cb <- tval_gdppc_cb %>% 
   ggplot(aes(x = statistic, fill = sig)) +
@@ -1597,14 +1596,14 @@ meta_coef_surveys_cb <- meta_surveys1_cb %>%
   plot_annotation(title = paste0("Economic Development and Perceptions of Benefits vs Costs by Gender",
                                  " in\n",
                                 n_items |>
-                                  filter(item_category == "cost-benefit" & n_country >= 10) |>
+                                  filter(item_category == "cost-benefit") |>
                                   nrow(),
                                 " Cross-National Studies"),
                   subtitle = "Coefficients for Logged GDP/Capita")
 ```
 
 As in the foregoing examination of climate concern, multiple items in these cross-national surveys are each analysed as a separate study in a multilevel model parallel to the model of climate concern described by equation @eq-main.
-This yields `r n_items |> filter(item_category == "cost-benefit" & n_country >= 10) |> nrow()` studies in all.
+This yields `r n_items |> filter(item_category == "cost-benefit") |> nrow()` studies in all.
 Following the same procedure described above, the Fisher's-_z_-transformed correlation between the dichotomous gender variable and perceptions of the benefits versus costs of mitigation is calculated for each of these studies.
 The responses to all of these items were recoded so that higher values indicate perceptions of greater benefits and/or lower costs of climate change mitigation (see the supplementary materials, @sec-collection, @tbl-cb).
 Therefore, if perceptions of the costs of climate change mitigation relative to its benefits are greater where economic development is higher, as @Bush2023 argues, the coefficients for logged GDP/capita by gender will be negative.
@@ -1667,7 +1666,7 @@ meta_surveys1_cbi <- rio::import(here("data",
                                 trust = TRUE)
 
 n_xsi_b <- n_items |>
-  filter(item_category == "cost-benefit" & n_country >= 10) |>
+  filter(item_category == "cost-benefit") |>
   nrow()
 
 tval_gdppc_cbi <- cca_by_survey %>% 
@@ -1688,7 +1687,7 @@ ann_text_cbi <- tval_gdppc_cbi %>%
   select(-sig_count) %>% 
   filter(!sig == 0) %>% 
   mutate(statistic = if_else(sig == -1, -3, 2.5),
-         y = if_else(sig == -1, 4, 5))
+         y = if_else(sig == -1, 4, 4))
 
 dist_surveys_cbi <- tval_gdppc_cbi %>% 
   ggplot(aes(x = statistic, fill = sig)) +
@@ -1855,7 +1854,7 @@ b_coef_plot <- spread_draws(benefit_cost_m1, b_log_gdppc) %>%
 
 That the relationships between the context of economic development and both women's and men's perceptions of these tradeoffs are both positive does not imply that any gaps between women's and men's perceptions are constant over economic development's range.
 Still, the evidence from the cross-national studies generated with this collection of survey-items suggests that this is the case.
-The top left panel of @fig-benefit2 shows that only in four of the `r n_items |> filter(item_category == "cost-benefit" & n_country >= 10) |> nrow()` studies provide support for Bush and Clayton's [-@Bush2023] claim that the gender gap in perceptions of climate mitigation's costs and benefits is wider at higher levels of economic development, while six studies actually indicate statistically significant declines in the gender gap.
+The top left panel of @fig-benefit2 shows that only four of the `r n_items |> filter(item_category == "cost-benefit") |> nrow()` studies provide support for Bush and Clayton's [-@Bush2023] claim that the gender gap in perceptions of climate mitigation's costs and benefits is wider at higher levels of economic development, while six studies actually indicate statistically significant declines in the gender gap.
 The top right panel displays the results of a meta-analysis of these cross-national studies, again with varying intercepts for each survey and item: less than half of the posterior probability distribution of the meta-analysis coefficient of the interaction of gender and logged GDP/capita is positive, and its median is very close to zero.
 
 The relatively small number of cross-national studies available for this SPM, however, may raise concerns about the statistical power of the meta-analysis to distinguish a true effect from zero.
@@ -2030,7 +2029,7 @@ meta_coef_surveys_p <- meta_surveys1_p %>%
   plot_annotation(title = paste0("Economic Development and Support for Climate Policy by Gender",
                                  " in\n",
                                  n_items |>
-                                   filter(item_category == "policy" & n_country >= 10) |>
+                                   filter(item_category == "policy") |>
                                    nrow(),
                                  " Cross-National Studies"),
                   subtitle = "Coefficients for Logged GDP/Capita by Gender")
@@ -2038,7 +2037,7 @@ meta_coef_surveys_p <- meta_surveys1_p %>%
 ```
 
 This question, too, is amenable to study with meta-analytic tools and the available cross-national survey data.
-A total of `r n_items |> filter(item_category == "policy" & n_country >= 10) |> nrow()` items asking respondents their level of support for policies fighting climate change fielded in ten or more countries in `r n_items |> filter(item_category == "cost-benefit" & n_country >= 10) |> pull(survey2) |> n_distinct()` cross-national surveys were identified (see the supplementary materials, @sec-collection).
+A total of `r n_items |> filter(item_category == "policy") |> nrow()` items asking respondents their level of support for policies fighting climate change fielded in ten or more countries in `r n_items |> filter(item_category == "policy") |> pull(survey2) |> n_distinct()` cross-national surveys were identified (see the supplementary materials, @sec-collection).
 Again, each of these cross-national survey-items is initially treated as a study, and the results of all of these studies are consolidated using meta-analysis as previously.
 
 We first examine Bush and Clayton's [-@Bush2023] expectation that support for climate policy is lower in richer countries with more to lose in the economic transformations required by a green transition.
@@ -2072,7 +2071,7 @@ meta_surveys1_pi <- rio::import(here("data",
                                  trust = TRUE)
 
 n_xsi_p <- n_items |>
-  filter(item_category == "policy" & n_country >= 10) |>
+  filter(item_category == "policy") |>
   nrow()
 
 tval_gdppc_pi <- cca_by_survey %>% 
@@ -2092,8 +2091,8 @@ ann_text_pi <- tval_gdppc_pi %>%
   mutate(perc = paste0(round(100 * sig_count/sum(sig_count)), "%")) %>% 
   select(-sig_count) %>% 
   filter(!sig == 0) %>% 
-  mutate(statistic = if_else(sig == -1, -3.5, 4),
-         y = if_else(sig == -1, 4.5, 13))
+  mutate(statistic = if_else(sig == -1, -2.5, 4),
+         y = if_else(sig == -1, 3, 9))
 
 dist_surveys_pi <- tval_gdppc_pi %>% 
   ggplot(aes(x = statistic, fill = sig)) +
@@ -2416,19 +2415,34 @@ fc <- 'digraph flowchart {
       }
 }'
 
+n_small <- all_data2 |>
+  group_by(survey2, item, item_category) |>
+  summarize(n_country = n_distinct(country), .groups = "drop") |> 
+  filter(n_country < 10) |> 
+  distinct() |> filter(!item_category %in% c("cause", "individual")) |>
+  nrow()
+
 qreport::makegraphviz(fc,
-             n_dcpo = nrow(n_items) - 77,
-             n_assessed = nrow(n_items),
-             n_size = n_items |> filter(!item_category %in% c("cause", "individual")) |> nrow(),
-             n_excluded = n_items |> filter(item_category %in% c("cause", "individual")) |> nrow(),
-             n_small = n_items |> filter(!item_category %in% c("cause", "individual") & n_country < 10) |> nrow(),
-             n_included = n_items |> filter(!item_category %in% c("cause", "individual") & n_country >= 10) |> nrow(),
-             n_individual = n_items |> filter(item_category == "individual") |> nrow(),
-             n_cause = n_items |> filter(item_category == "cause") |> nrow(),
-             n_concern = n_items |> filter(item_category == "concern" & n_country >= 10) |> nrow(),
-             n_cost = n_items |> filter(item_category %in% c("benefit", "cost", "cost-benefit") & n_country >= 10) |> nrow(),
-             n_policy = n_items |> filter(item_category == "policy" & n_country >= 10) |> nrow(),
-             file = here("paper", "fc.dot"))
+                      n_small = n_small,
+                      n_dcpo = nrow(n_items) - 77 + n_small,
+                      n_assessed = nrow(n_items) + n_small,
+                      n_size = n_items |>
+                        filter(!item_category %in% c("cause", "individual")) |>
+                        nrow() + n_small,
+                      n_excluded = n_items |> 
+                        filter(item_category %in% c("cause", "individual")) |>
+                        nrow(),
+                      n_included = n_items |>
+                        filter(!item_category %in% c("cause", "individual")) |> nrow(),
+                      n_individual = n_items |>
+                        filter(item_category == "individual") |> nrow(),
+                      n_cause = n_items |> filter(item_category == "cause") |> nrow(),
+                      n_concern = n_items |> filter(item_category == "concern") |> nrow(),
+                      n_cost = n_items |>
+                        filter(item_category %in% c("benefit", "cost", "cost-benefit")) |>
+                        nrow(),
+                      n_policy = n_items |> filter(item_category == "policy") |> nrow(),
+                      file = here("paper", "fc.dot"))
 
 ```
 
